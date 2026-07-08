@@ -3,4 +3,12 @@
 
 en:
   solidus_jwt:
+    # Human-readable messages for POST /oauth/token failures. Consuming apps can
+    # override any of these under the same `solidus_jwt` scope in their own locale
+    # files without touching code. `error_code` values (unsupported_grant_type,
+    # invalid_request, invalid_grant) are machine strings and are NOT localized.
     invalid_credentials: invalid username or password
+    unsupported_grant_type: The provided grant_type is not supported.
+    missing_password_credentials: A username and password are required.
+    missing_refresh_token: A refresh token is required.
+    invalid_refresh_token: The refresh token is invalid or has expired.

@@ -42,6 +42,16 @@ module SolidusJwt
     #
     preference :refresh_expiration, :integer, default: 2_592_000
 
+    # @!attribute [rw] rotate_refresh_tokens
+    #   @return [Boolean] Whether the `refresh_token` grant is one-time-use.
+    #   When true (default) the presented refresh token is deactivated on use and
+    #   a brand-new refresh token is minted per response (rotation). When false the
+    #   presented token stays active and is echoed back, so it is reusable for
+    #   subsequent refreshes — useful for clients that cannot reliably persist a
+    #   rotated token across restarts or concurrent instances. (default: +true+)
+    #
+    preference :rotate_refresh_tokens, :boolean, default: true
+
     ##
     # Get the secret token to encrypt json web tokens with.
     # @return [String] The secret used to encrypt json web tokens

@@ -36,4 +36,10 @@ RSpec.describe SolidusJwt::Preferences do
 
     it { is_expected.to be_kind_of Hash }
   end
+
+  describe '#rotate_refresh_tokens' do
+    subject { instance.rotate_refresh_tokens }
+
+    it { is_expected.to be true }
+  end
 end

@@ -4,117 +4,165 @@ require 'spec_helper'
 require 'spree/testing_support/factories/user_factory'
 
 RSpec.describe 'Token Retrieval', type: :request do
+  subject(:json) { JSON.parse(response.body) }
+
   let(:user) { FactoryBot.create(:user, password: 'password') }
 
-  describe '/api/token' do
-    context 'when username and password are provided' do
-      context 'when success' do
-        before do
-          post '/oauth/token', params: { username: user.email, password: 'password', grant_type: 'password' }
-        end
+  describe 'POST /oauth/token' do
+    context 'with a missing grant_type' do
+      before { post '/oauth/token', params: { username: user.email, password: 'password' } }
 
-        it 'responds with status 200' do
-          expect(response).to have_http_status(:ok)
-        end
+      it 'responds 400 with the unsupported_grant_type code' do
+        expect(response).to have_http_status(:bad_request)
+        expect(json['error_code']).to eq('unsupported_grant_type')
+        expect(json['error']).to eq('The provided grant_type is not supported.')
+      end
+    end
 
-        it 'responds with access_token and refresh_token' do
-          json = JSON.parse(response.body)
+    context 'with an unsupported grant_type' do
+      before { post '/oauth/token', params: { grant_type: 'client_credentials' } }
 
-          expect(json).to have_key('access_token')
-          expect(json).to have_key('refresh_token')
+      it 'responds 400 with the unsupported_grant_type code' do
+        expect(response).to have_http_status(:bad_request)
+        expect(json['error_code']).to eq('unsupported_grant_type')
+      end
+    end
+
+    context 'with grant_type=password' do
+      context 'when username is missing' do
+        before { post '/oauth/token', params: { grant_type: 'password', password: 'password' } }
+
+        it 'responds 400 invalid_request' do
+          expect(response).to have_http_status(:bad_request)
+          expect(json['error_code']).to eq('invalid_request')
+          expect(json['error']).to eq('A username and password are required.')
         end
       end
 
-      context 'when warden failure' do
-        def send_request
-          post '/oauth/token', params: { username: user.email, password: 'password', grant_type: 'password' }
-        end
+      context 'when password is missing' do
+        before { post '/oauth/token', params: { grant_type: 'password', username: user.email } }
 
-        it 'responds with status 401' do
-          expect_any_instance_of(Spree::Api::OauthsController).to receive(:try_authenticate_user) do # rubocop:disable RSpec/AnyInstance
-            throw(:warden, scope: :spree_user, message: :locked)
-          end
-
-          send_request
-          expect(response).to have_http_status(:unauthorized)
-        end
-
-        it 'responds with translated Devise error message' do
-          expect_any_instance_of(Spree::Api::OauthsController).to receive(:try_authenticate_user) do # rubocop:disable RSpec/AnyInstance
-            throw(:warden, scope: :spree_user, message: :locked)
-          end
-
-          send_request
-          json = JSON.parse(response.body)
-
-          expect(json).to have_key('error')
-          expect(json['error']).to eq('Your account is locked.')
+        it 'responds 400 invalid_request' do
+          expect(response).to have_http_status(:bad_request)
+          expect(json['error_code']).to eq('invalid_request')
         end
       end
 
-      context 'when invalid password' do
-        def send_request
-          post '/oauth/token', params: { username: user.email, password: 'invalid', grant_type: 'password' }
-        end
+      context 'when the password is wrong' do
+        before { post '/oauth/token', params: { grant_type: 'password', username: user.email, password: 'nope' } }
 
-        it 'responds with status 401' do
-          send_request
+        it 'responds 401 invalid_grant' do
           expect(response).to have_http_status(:unauthorized)
-        end
-
-        it 'responds with invalid username or password' do
-          send_request
-
-          json = JSON.parse(response.body)
-
-          expect(json).to have_key('error')
+          expect(json['error_code']).to eq('invalid_grant')
           expect(json['error']).to eq('invalid username or password')
         end
+      end
 
-        context 'with error message translation' do
-          before do
-            allow(I18n).to receive(:t).with(:invalid_credentials, scope: 'solidus_jwt').and_return('Wrong token!')
+      context 'when the email is unknown' do
+        it 'is byte-identical to the wrong-password response (anti-enumeration)' do
+          post '/oauth/token', params: { grant_type: 'password', username: user.email, password: 'nope' }
+          wrong_password_status = response.status
+          wrong_password_body = response.body
+
+          post '/oauth/token', params: { grant_type: 'password', username: 'nobody@example.com', password: 'nope' }
+
+          expect(response.status).to eq(wrong_password_status)
+          expect(response.body).to eq(wrong_password_body)
+        end
+      end
+
+      context 'when a devise strategy halts with a specific failure' do
+        before do
+          allow_any_instance_of(Spree::Api::OauthsController).to receive(:warden) do # rubocop:disable RSpec/AnyInstance
+            throw(:warden, scope: :spree_user, message: :locked)
           end
+          post '/oauth/token', params: { grant_type: 'password', username: user.email, password: 'password' }
+        end
 
-          it 'responds with translated error message' do
-            send_request
+        it 'preserves the translated devise.failure message under invalid_grant' do
+          expect(response).to have_http_status(:unauthorized)
+          expect(json['error']).to eq('Your account is locked.')
+          expect(json['error_code']).to eq('invalid_grant')
+        end
+      end
 
-            json = JSON.parse(response.body)
+      context 'with valid credentials' do
+        before { post '/oauth/token', params: { grant_type: 'password', username: user.email, password: 'password' } }
 
-            expect(json).to have_key('error')
-            expect(json['error']).to eq('Wrong token!')
-          end
+        it 'responds 200 with an unchanged token payload' do
+          expect(response).to have_http_status(:ok)
+          expect(json['token_type']).to eq('bearer')
+          expect(json['access_token']).to be_present
+          expect(json['refresh_token']).to be_present
+          expect(json).not_to have_key('error')
         end
       end
     end
 
-    context 'when refresh token provided' do
+    context 'with grant_type=refresh_token' do
       let(:refresh_token) { user.auth_tokens.create! }
 
-      context 'when success' do
-        before do
-          post '/oauth/token', params: { refresh_token: refresh_token.token, grant_type: 'refresh_token' }
-        end
+      context 'when refresh_token is missing' do
+        before { post '/oauth/token', params: { grant_type: 'refresh_token' } }
 
-        it 'responds with status 200' do
-          expect(response).to have_http_status(:ok)
-        end
-
-        it 'responds with access_token and refresh_token' do
-          json = JSON.parse(response.body)
-
-          expect(json).to have_key('access_token')
-          expect(json).to have_key('refresh_token')
+        it 'responds 400 invalid_request' do
+          expect(response).to have_http_status(:bad_request)
+          expect(json['error_code']).to eq('invalid_request')
+          expect(json['error']).to eq('A refresh token is required.')
         end
       end
 
-      context 'when failure' do
+      context 'when the refresh token is unknown' do
+        before { post '/oauth/token', params: { grant_type: 'refresh_token', refresh_token: 'nope' } }
+
+        it 'responds 401 invalid_grant' do
+          expect(response).to have_http_status(:unauthorized)
+          expect(json['error_code']).to eq('invalid_grant')
+          expect(json['error']).to eq('The refresh token is invalid or has expired.')
+        end
+      end
+
+      context 'when the refresh token is inactive' do
         before do
-          post '/oauth/token', params: { refresh_token: 'invalid', grant_type: 'refresh_token' }
+          refresh_token.update!(active: false)
+          post '/oauth/token', params: { grant_type: 'refresh_token', refresh_token: refresh_token.token }
         end
 
-        it 'response with status 401' do
+        it 'responds 401 invalid_grant' do
           expect(response).to have_http_status(:unauthorized)
+          expect(json['error_code']).to eq('invalid_grant')
+        end
+      end
+
+      context 'when rotation is enabled (default)' do
+        before { post '/oauth/token', params: { grant_type: 'refresh_token', refresh_token: refresh_token.token } }
+
+        it 'responds 200, mints a new refresh token, and deactivates the presented one' do
+          expect(response).to have_http_status(:ok)
+          expect(json['access_token']).to be_present
+          expect(json['refresh_token']).to be_present
+          expect(json['refresh_token']).not_to eq(refresh_token.token)
+          expect(refresh_token.reload.active).to be false
+        end
+      end
+
+      context 'when rotation is disabled' do
+        around do |example|
+          original = SolidusJwt::Config.rotate_refresh_tokens
+          SolidusJwt::Config.rotate_refresh_tokens = false
+          example.run
+          SolidusJwt::Config.rotate_refresh_tokens = original
+        end
+
+        it 'echoes the same token across repeated refreshes and keeps it active' do
+          3.times do
+            post '/oauth/token', params: { grant_type: 'refresh_token', refresh_token: refresh_token.token }
+
+            expect(response).to have_http_status(:ok)
+            expect(json['access_token']).to be_present
+            expect(json['refresh_token']).to eq(refresh_token.token)
+            expect(refresh_token.reload.active).to be true
+          end
         end
       end
     end

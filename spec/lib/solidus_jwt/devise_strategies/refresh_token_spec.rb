@@ -65,10 +65,41 @@ RSpec.describe SolidusJwt::DeviseStrategies::RefreshToken do
       it { is_expected.to be :failure }
     end
 
-    context 'when token is used more than once' do
-      before { strategy.authenticate! }
+    context 'when rotation is enabled (default)' do
+      it 'deactivates the token so it is one-time-use' do
+        expect { strategy.authenticate! }.to change { token.reload.active }.from(true).to(false)
+      end
 
-      it { is_expected.to be :failure }
+      context 'when token is used more than once' do
+        before { strategy.authenticate! }
+
+        it { is_expected.to be :failure }
+      end
+    end
+
+    context 'when rotation is disabled' do
+      around do |example|
+        original = SolidusJwt::Config.rotate_refresh_tokens
+        SolidusJwt::Config.rotate_refresh_tokens = false
+        example.run
+        SolidusJwt::Config.rotate_refresh_tokens = original
+      end
+
+      it 'leaves the token active' do
+        expect { strategy.authenticate! }.not_to(change { token.reload.active })
+        expect(token.reload.active).to be true
+      end
+
+      it 'can be presented repeatedly and keeps succeeding' do
+        3.times do
+          fresh_strategy = described_class.new(nil, :spree_user)
+          allow(fresh_strategy).to receive(:request).and_return(request)
+          allow(fresh_strategy).to receive(:params).and_return(params)
+
+          expect(fresh_strategy.authenticate!).to be :success
+          expect(token.reload.active).to be true
+        end
+      end
     end
   end
 end

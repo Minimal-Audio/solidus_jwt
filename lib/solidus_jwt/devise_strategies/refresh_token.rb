@@ -7,10 +7,18 @@ module SolidusJwt
         return fail!(:invalid) if resource.nil? || resource.user.nil?
 
         block = proc do
-          # If we honor then mark the refresh token as stale for one time use
-          # rubocop:disable Rails/SkipsModelValidations
-          resource.honor? && resource.update_columns(active: false)
-          # rubocop:enable Rails/SkipsModelValidations
+          next false unless resource.honor?
+
+          # When rotation is enabled, mark the refresh token stale for one-time use.
+          # When disabled, honor the token but leave it active so it stays reusable
+          # (the controller then echoes the same token instead of minting a new one).
+          if SolidusJwt::Config.rotate_refresh_tokens
+            # rubocop:disable Rails/SkipsModelValidations
+            resource.update_columns(active: false)
+            # rubocop:enable Rails/SkipsModelValidations
+          end
+
+          true
         end
 
         if resource.user.valid_for_authentication?(&block)
